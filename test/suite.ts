@@ -211,6 +211,73 @@ export function defineApiTests(setup: () => Promise<TestDb>) {
       assert.equal(filesInUploads(), before);
     });
 
+    it('transfers a product to another account with its photo and history, and only the owner can do it', async () => {
+      const owner = await register('transfer-owner@email.com');
+      const buyer = await register('transfer-buyer@email.com');
+      const stranger = await register('transfer-stranger@email.com');
+      const transfer = (id: string, body: unknown, token?: string) =>
+        call('POST', `/products/${id}/transfer`, { token, body });
+      const before = filesInUploads(); // los números de archivos se comparan contra este valor
+
+      // El dueño tiene un producto con recibo, un mantenimiento y un evento de calendario.
+      const created = (
+        await call('POST', '/products', { token: owner.token, body: { ...validProduct, calendarEventId: 'event-1' } })
+      ).json.product;
+      const photo = jpeg();
+      const up = await call('PUT', `/products/${created.id}/receipt`, { token: owner.token, body: { image: photo.toString('base64') } });
+      assert.equal(up.status, 200);
+      const maint = await call('POST', `/products/${created.id}/maintenance`, {
+        token: owner.token,
+        body: { date: '2026-06-01', title: 'Battery check', type: 'maintenance' },
+      });
+      assert.equal(maint.status, 201);
+      assert.equal(maint.json.product.maintenanceHistory.length, 2); // la compra + el mantenimiento
+      assert.equal(maint.json.product.calendarEventId, 'event-1');
+
+      // Sin sesión, un tercero, un email sin cuenta, la propia cuenta o datos inválidos: no se mueve nada.
+      assert.equal((await transfer(created.id, { email: 'transfer-buyer@email.com' })).status, 401);
+      assert.equal((await transfer(created.id, { email: 'transfer-buyer@email.com' }, stranger.token)).status, 404);
+      const unknown = await transfer(created.id, { email: 'nobody@email.com' }, owner.token);
+      assert.equal(unknown.status, 400);
+      assert.ok(unknown.json.fields.email);
+      const self = await transfer(created.id, { email: 'transfer-owner@email.com' }, owner.token);
+      assert.equal(self.status, 400);
+      assert.ok(self.json.fields.email);
+      assert.equal((await transfer(created.id, { email: 'not-an-email' }, owner.token)).status, 400);
+      assert.equal((await transfer(created.id, {}, owner.token)).status, 400);
+      assert.equal((await call('GET', `/products/${created.id}`, { token: owner.token })).status, 200);
+
+      // El traspaso (el email se normaliza igual que al registrarse).
+      assert.equal((await transfer(created.id, { email: '  Transfer-Buyer@Email.com ' }, owner.token)).status, 204);
+
+      // El dueño anterior ya no ve nada del producto ni puede traspasarlo de nuevo.
+      assert.equal((await call('GET', `/products/${created.id}`, { token: owner.token })).status, 404);
+      assert.equal((await call('GET', '/products', { token: owner.token })).json.products.length, 0);
+      assert.equal((await rawGet(`/products/${created.id}/receipt`, owner.token)).status, 404);
+      assert.equal((await transfer(created.id, { email: 'transfer-stranger@email.com' }, owner.token)).status, 404);
+
+      // El nuevo dueño recibe todo: los datos, el historial y la foto, sin el evento de calendario anterior.
+      const got = await call('GET', `/products/${created.id}`, { token: buyer.token });
+      assert.equal(got.status, 200);
+      assert.equal(got.json.product.name, validProduct.name);
+      assert.equal(got.json.product.maintenanceHistory.length, 2);
+      assert.equal(got.json.product.calendarEventId, undefined);
+      const receipt = await rawGet(`/products/${created.id}/receipt`, buyer.token);
+      assert.equal(receipt.status, 200);
+      assert.ok(receipt.bytes.equals(photo));
+      assert.equal(filesInUploads(), before + 1); // el archivo ni se movió ni se duplicó
+
+      // Borrar la cuenta del dueño anterior no toca lo que ya traspasó.
+      const del = await call('POST', '/auth/delete-account', { token: owner.token, body: { password: 'secret123' } });
+      assert.equal(del.status, 204);
+      assert.equal(filesInUploads(), before + 1);
+      assert.equal((await rawGet(`/products/${created.id}/receipt`, buyer.token)).status, 200);
+
+      // Limpieza: dejamos la carpeta de fotos como estaba para no afectar a otros tests.
+      await call('DELETE', `/products/${created.id}`, { token: buyer.token });
+      assert.equal(filesInUploads(), before);
+    });
+
     it('protects /auth/me and /products', async () => {
       assert.equal((await call('GET', '/auth/me')).status, 401);
       assert.equal((await call('GET', '/products')).status, 401);

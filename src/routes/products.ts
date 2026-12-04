@@ -19,6 +19,7 @@ import {
   createProductSchema,
   maintenanceInputSchema,
   receiptUploadSchema,
+  transferProductSchema,
   updateProductSchema,
 } from '../schemas';
 
@@ -144,6 +145,33 @@ export function productsRouter(config: AppConfig) {
       const fileName = current[column];
       if (fileName) await deletePhoto(config.uploadsDir, fileName);
     }
+    res.status(204).end();
+  });
+
+  // Traspasa el producto a otra cuenta de Keepr (por ejemplo, si se regala o se vende).
+  // Se lleva todo: el recibo y demás documentos, y el historial de mantenimiento. Las fotos
+  // viven en una sola carpeta y se piden a través del producto, así que alcanza con cambiar
+  // el dueño: no hay que mover ni copiar ningún archivo.
+  router.post('/:id/transfer', async (req, res) => {
+    const { email } = parse(transferProductSchema, req.body);
+    const current = await getOwned(req.params.id, res.locals.userId);
+
+    const recipient = await db.user.findUnique({ where: { email }, select: { id: true } });
+    if (!recipient) {
+      throw new HttpError(400, 'Invalid data.', { email: ['No Keepr account uses that email.'] });
+    }
+    if (recipient.id === res.locals.userId) {
+      throw new HttpError(400, 'Invalid data.', { email: ['That is your own account.'] });
+    }
+
+    // `userId` va también en el where: si llegan dos pedidos a la vez, solo el primero encuentra
+    // el producto todavía a nombre del dueño; el segundo no cambia nada y recibe 404.
+    const { count } = await db.product.updateMany({
+      where: { id: current.id, userId: res.locals.userId },
+      // El evento de calendario era del dueño anterior: no tiene sentido para el nuevo.
+      data: { userId: recipient.id, calendarEventId: null },
+    });
+    if (count === 0) throw new HttpError(404, 'Product not found.');
     res.status(204).end();
   });
 
