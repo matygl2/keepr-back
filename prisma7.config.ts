@@ -19,6 +19,6 @@ export default defineConfig({
     path: "prisma/migrations",
   },
   datasource: {
-    url: "file://./dev.db",
+    url: resolveDatabaseUrl(process.env.DATABASE_URL),
   },
 });

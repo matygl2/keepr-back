@@ -47,14 +47,17 @@ export function createApp(options: AppOptions) {
   });
 
   if (options.rateLimit !== false) {
-    const authLimiter = rateLimit({
-      windowMs: 15 * 60 * 1000,
-      limit: 30,
-      standardHeaders: 'draft-7',
-      legacyHeaders: false,
-      message: { error: 'Too many attempts. Try again in a few minutes.' },
-    });
-    app.use(['/auth/register', '/auth/login', '/auth/change-password', '/auth/delete-account'], authLimiter);
+    const attemptsLimiter = () =>
+      rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 30,
+        standardHeaders: 'draft-7',
+        legacyHeaders: false,
+        message: { error: 'Too many attempts. Try again in a few minutes.' },
+      });
+    app.use(['/auth/register', '/auth/login', '/auth/change-password', '/auth/delete-account'], attemptsLimiter());
+    // El traspaso permite saber si un email tiene cuenta: tiene su propio contador para no gastar el del login.
+    app.use('/products/:id/transfer', attemptsLimiter());
   }
 
   app.use('/auth', authRouter(config));
